@@ -30,8 +30,10 @@ adapts to length so watching stays bounded.
 
 Each edit is a prompt, a target length and a plan. The house model
 directs from the segment catalogue (utterances, windows, peaks)
-and answers with ordered clips naming the segments they come from
-and why; code validates the plan against the catalogue, snaps
+and answers with ordered segments picking audio and video tracks
+separately (narration over later B-roll is the normal case),
+naming the segments each track comes from and why; spoken
+edit notes are excluded from the audio and obeyed as links; code validates the plan against the catalogue, snaps
 speech to word boundaries, pads highlights with lead-in and
 reaction, retries once with the errors named, then fails in words.
 The plan is reviewed on the page - thumbnail, times, source line,

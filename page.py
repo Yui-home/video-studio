@@ -156,37 +156,65 @@ function stagesHtml(p){
   return h;
 }
 
+function trackOps(p, e, n, track){
+  let h = "";
+  for(const [which,secs,label] of [["start",-1,"-1s"],["start",1,"+1s"],
+                                   ["end",-1,"-1s"],["end",1,"+1s"]])
+    h += "<button data-op='nudge' data-track='"+track+
+      "' data-which='"+which+"' data-seconds='"+secs+
+      "' data-p='"+p.id+"' data-e='"+e.id+"' data-i='"+n+"'>"+
+      track+" "+which+" "+label+"</button>";
+  return h;
+}
 function clipHtml(p, e, clip, n){
+  const v = clip.video||clip, a = clip.audio;
   let h = "<div class='vs-clip'>";
   if(clip.thumbnail)
     h += "<img src='"+esc(clip.thumbnail)+"' alt=''>";
-  h += "<div><strong>"+(n+1)+". "+mmss(clip.start)+" - "+
-    mmss(clip.end)+"</strong> <span class='vs-muted'>("+
-    Math.round(clip.end-clip.start)+"s)</span>"+
-    "<div>"+esc(clip.why)+"</div>"+
-    "<div class='vs-muted'>"+esc(clip.source_line||"")+"</div>"+
+  h += "<div><strong>"+(n+1)+". "+mmss(clip.duration)+" segment"+
+    "</strong><div>"+esc(clip.why)+"</div>"+
+    "<div><strong>Audio:</strong> "+
+    (a ? mmss(a.start)+" - "+mmss(a.end)+" - "+
+         esc(a.line||"") : "silence")+"</div>"+
+    "<div><strong>Video:</strong> "+mmss(v.start)+" - "+
+    mmss(v.end)+(v.hold_seconds>0 ?
+      " (holds last frame "+v.hold_seconds+"s)":"")+" - "+
+    esc(v.line||"")+"</div>"+
+    (clip.note_id ? "<div class='vs-muted'>video linked by "+
+      "edit note "+esc(clip.note_id)+"</div>" : "")+
     "<div class='vs-ops'>"+
     "<button data-op='up' data-p='"+p.id+"' data-e='"+e.id+
     "' data-i='"+n+"'>Move up</button>"+
     "<button data-op='down' data-p='"+p.id+"' data-e='"+e.id+
     "' data-i='"+n+"'>Move down</button>"+
     "<button data-op='remove' data-p='"+p.id+"' data-e='"+e.id+
-    "' data-i='"+n+"'>Remove</button>"+
-    "<button data-op='nudge' data-which='start' data-seconds='-1'"+
-    " data-p='"+p.id+"' data-e='"+e.id+"' data-i='"+n+
-    "'>Start -1s</button>"+
-    "<button data-op='nudge' data-which='start' data-seconds='1'"+
-    " data-p='"+p.id+"' data-e='"+e.id+"' data-i='"+n+
-    "'>Start +1s</button>"+
-    "<button data-op='nudge' data-which='end' data-seconds='-1'"+
-    " data-p='"+p.id+"' data-e='"+e.id+"' data-i='"+n+
-    "'>End -1s</button>"+
-    "<button data-op='nudge' data-which='end' data-seconds='1'"+
-    " data-p='"+p.id+"' data-e='"+e.id+"' data-i='"+n+
-    "'>End +1s</button></div></div></div>";
+    "' data-i='"+n+"'>Remove segment</button>"+
+    trackOps(p,e,n,"audio")+trackOps(p,e,n,"video")+
+    "<button data-op='remove-track' data-track='audio' data-p='"+
+    p.id+"' data-e='"+e.id+"' data-i='"+n+"'>Drop audio</button>"+
+    "<button data-op='match' data-track='video' data-p='"+p.id+
+    "' data-e='"+e.id+"' data-i='"+n+
+    "'>Match video to audio</button>"+
+    "<button data-op='match' data-track='audio' data-p='"+p.id+
+    "' data-e='"+e.id+"' data-i='"+n+
+    "'>Match audio to video</button></div></div></div>";
   return h;
 }
-
+function notesHtml(p, e){
+  if(!e.edit_notes || !e.edit_notes.length) return "";
+  let h = "<div><strong>Edit notes heard:</strong>";
+  for(const note of e.edit_notes){
+    h += "<div class='vs-row'><span>\u201c"+
+      esc(note.instruction)+"\u201d</span>"+
+      "<span class='vs-muted'>"+esc(note.action)+": "+
+      esc(note.applied)+" ("+esc(note.state)+")</span>";
+    if(note.state==="heard" && note.action==="obey")
+      h += "<button data-undo-note data-p='"+p.id+"' data-e='"+
+        e.id+"' data-note='"+esc(note.id)+"'>Undo</button>";
+    h += "</div>";
+  }
+  return h+"</div>";
+}
 function editHtml(p, e){
   let h = "<div class='vs-card'><h3>Edit: "+
     esc(STATE.presets[e.preset]?.label||e.preset)+"</h3>"+
@@ -206,6 +234,7 @@ function editHtml(p, e){
     h += "<p><strong>Plan: "+e.clips.length+" clips, "+
       mmss(e.total_seconds)+" against a "+
       mmss(e.target_seconds)+" target.</strong></p>";
+    h += notesHtml(p,e);
     e.clips.forEach((clip,n)=>{ h += clipHtml(p,e,clip,n); });
     h += "<div class='vs-row'>"+
       "<button data-render data-p='"+p.id+"' data-e='"+e.id+
@@ -356,6 +385,10 @@ function bind(){
     b.onchange=()=>press("/captions",{project:b.dataset.p,
       edit:b.dataset.e, on:b.checked});
   });
+  document.querySelectorAll("[data-undo-note]").forEach(b=>{
+    b.onclick=()=>press("/note/undo",{project:b.dataset.p,
+      edit:b.dataset.e, note:b.dataset.note});
+  });
   document.querySelectorAll("[data-op]").forEach(b=>{
     b.onclick=()=>{
       const base = {project:b.dataset.p, edit:b.dataset.e,
@@ -363,7 +396,13 @@ function bind(){
       if(b.dataset.op==="remove") press("/plan/remove",base);
       else if(b.dataset.op==="nudge")
         press("/plan/nudge",{...base, which:b.dataset.which,
+          track:b.dataset.track,
           seconds:parseFloat(b.dataset.seconds)});
+      else if(b.dataset.op==="remove-track")
+        press("/plan/remove-track",{...base,
+          track:b.dataset.track});
+      else if(b.dataset.op==="match")
+        press("/plan/match",{...base, track:b.dataset.track});
       else press("/plan/move",{...base,
         direction:b.dataset.op});
     };

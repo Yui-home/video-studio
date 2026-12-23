@@ -94,6 +94,14 @@ def utterance(start, end, text):
             "words": words}
 
 
+def track(start, end, segments):
+    return {"start": start, "end": end, "segments": segments}
+
+
+def segment(audio, video, why, **extra):
+    return {"audio": audio, "video": video, "why": why, **extra}
+
+
 def talking_analysis():
     """A Lego advent build: utterances out of story order, a
     fumble take, windows showing pieces becoming a shelf piece."""
@@ -112,6 +120,9 @@ def talking_analysis():
                                 "so it reads as one scene"),
             utterance(520, 580, "and here it is finished on the "
                                 "shelf looking cool"),
+            utterance(400, 415, "I want this to show up in the "
+                                "final video for what I was just "
+                                "talking about"),
         ]},
         "windows": [
             {"start": 0, "end": 60, "scores": {"talking": 9},
@@ -225,48 +236,95 @@ class TheCatalogue(unittest.TestCase):
 
 
 class TheDirectorValidation(unittest.TestCase):
-    def plan(self, clips, analysis=None, **kw):
+    def plan(self, clips, analysis=None, notes=None, **kw):
         analysis = analysis or talking_analysis()
         defaults = {"duration": 600.0, "target_seconds": 180.0,
                     "chronological": False,
                     "preset": "talking-build",
                     "words": director._words(analysis)}
         defaults.update(kw)
-        return director.validate_plan(
-            {"clips": clips}, director.catalogue(analysis),
-            **defaults)
+        plan, errors = director.validate_plan(
+            {"clips": clips, "edit_notes": notes or []},
+            director.catalogue(analysis), **defaults)
+        return plan, errors
 
-    def test_a_good_talking_plan_snaps_to_words(self):
-        clips, errors = self.plan([
-            {"start": 11, "end": 29, "segments": ["u1"],
-             "why": "the promise"},
-            {"start": 101, "end": 139, "segments": ["u3"],
-             "why": "sorting the small builds"},
-            {"start": 301, "end": 359, "segments": ["u4"],
-             "why": "joining into one scene"},
-            {"start": 521, "end": 579, "segments": ["u5"],
-             "why": "the shelf reveal"},
-        ])
+    def talking_plan(self):
+        return [
+            segment(track(11, 29, ["u1"]), track(0, 60, ["w1"]),
+                    "the promise, talking to camera"),
+            segment(track(101, 139, ["u3"]),
+                    track(280, 380, ["w2"]),
+                    "sorting talk over hands joining builds"),
+            segment(track(301, 359, ["u4"]),
+                    track(500, 560, ["w3"]),
+                    "joining talk over the finished shelf piece",
+                    note_id="u6"),
+            segment(track(521, 579, ["u5"]),
+                    track(520, 580, ["w3"]), "the shelf reveal"),
+        ]
+
+    def test_two_track_plan_broll_over_narration(self):
+        plan, errors = self.plan(self.talking_plan(), notes=[
+            {"segment": "u6", "instruction": "show this for what "
+             "I was just talking about",
+             "applied": "shelf shot under the joining talk",
+             "action": "obey"}])
         self.assertEqual(errors, [])
-        # Snapped outward to whole words, never mid-word.
-        self.assertLessEqual(clips[0]["start"], 11)
-        self.assertGreaterEqual(clips[0]["end"], 29)
+        clips = plan["clips"]
+        # Audio snapped to whole words, never mid-word.
+        self.assertLessEqual(clips[0]["audio"]["start"], 11)
+        self.assertGreaterEqual(clips[0]["audio"]["end"], 29)
+        # B-roll: audio and video from different times, video
+        # fitted to the audio's duration.
+        broll = clips[2]
+        self.assertEqual(broll["audio"]["start"], 300.0)
+        self.assertEqual(broll["video"]["start"], 500.0)
+        self.assertAlmostEqual(broll["duration"], 60.0, delta=1)
+        self.assertEqual(plan["edit_notes"][0]["state"], "heard")
+
+    def test_mismatched_video_extends_holds_or_trims(self):
+        clips = [segment(track(10, 30, ["u1"]),
+                         track(590, 595, ["w3"]),
+                         "short video under long talk")]
+        plan, errors = self.plan(clips, target_seconds=20.0)
+        self.assertEqual(errors, [])
+        video = plan["clips"][0]["video"]
+        # Extended to the source end, remainder held.
+        self.assertEqual(video["end"], 600.0)
+        self.assertGreater(video["hold_seconds"], 0)
+
+    def test_edit_note_left_in_audio_is_refused(self):
+        clips = [segment(track(300, 360, ["u4"]),
+                         track(500, 560, ["w3"]), "join"),
+                 segment(track(400, 415, ["u6"]),
+                         track(500, 515, ["w3"]), "the note itself")]
+        _plan, errors = self.plan(
+            clips, target_seconds=75.0, notes=[
+                {"segment": "u6", "instruction": "show this",
+                 "applied": "attached", "action": "obey"}])
+        self.assertIn("edit note", "; ".join(errors))
+
+    def test_unlisted_candidate_note_is_refused(self):
+        clips = [segment(track(400, 415, ["u6"]),
+                         track(500, 515, ["w3"]), "note as script")]
+        _plan, errors = self.plan(clips, target_seconds=15.0)
+        self.assertIn("possible edit note", "; ".join(errors))
 
     def test_invented_segments_and_missing_why_are_refused(self):
-        _clips, errors = self.plan([
-            {"start": 0, "end": 60, "segments": ["u99"],
-             "why": "made up"},
-            {"start": 100, "end": 160, "segments": ["u3"],
-             "why": ""},
+        _plan, errors = self.plan([
+            segment(track(0, 60, ["u99"]), track(0, 60, ["w1"]),
+                    "made up"),
+            segment(track(100, 140, ["u3"]),
+                    track(280, 320, ["w2"]), ""),
         ])
         joined = "; ".join(errors)
         self.assertIn("not in the catalogue", joined)
         self.assertIn("no why", joined)
 
     def test_outside_source_and_off_target_are_refused(self):
-        _clips, errors = self.plan([
-            {"start": 590, "end": 700, "segments": ["u5"],
-             "why": "past the end"},
+        _plan, errors = self.plan([
+            segment(track(520, 580, ["u5"]),
+                    track(590, 700, ["w3"]), "past the end"),
         ])
         joined = "; ".join(errors)
         self.assertIn("outside the source", joined)
@@ -274,29 +332,33 @@ class TheDirectorValidation(unittest.TestCase):
 
     def test_chronology_is_enforced_when_demanded(self):
         clips = [
-            {"start": 2400, "end": 2460, "segments": ["w3"],
-             "why": "second goal first"},
-            {"start": 580, "end": 640, "segments": ["w1"],
-             "why": "first goal second"},
+            segment(track(2400, 2460, ["w3"]),
+                    track(2400, 2460, ["w3"]), "second goal first"),
+            segment(track(580, 640, ["w1"]),
+                    track(580, 640, ["w1"]), "first goal second"),
         ]
-        _c, errors = self.plan(
+        _plan, errors = self.plan(
             clips, analysis=soccer_analysis(), duration=3600.0,
             target_seconds=120.0, chronological=True,
             preset="game-highlights", words=[])
         self.assertIn("chronological", "; ".join(errors))
 
-    def test_highlight_clips_keep_lead_in_and_reaction(self):
-        clips, errors = self.plan(
-            [{"start": 590, "end": 645, "segments": ["w1", "p1"],
-              "why": "breakaway goal"},
-             {"start": 2390, "end": 2445, "segments": ["w3", "p2"],
-              "why": "rebound goal"}],
+    def test_highlight_tracks_pad_together(self):
+        plan, errors = self.plan(
+            [segment(track(590, 645, ["w1", "p1"]),
+                     track(590, 645, ["w1", "p1"]),
+                     "breakaway goal, crowd kept"),
+             segment(track(2390, 2445, ["w3", "p2"]),
+                     track(2390, 2445, ["w3", "p2"]),
+                     "rebound goal")],
             analysis=soccer_analysis(), duration=3600.0,
             target_seconds=120.0, chronological=True,
             preset="game-highlights", words=[])
         self.assertEqual(errors, [])
-        self.assertEqual(clips[0]["start"], 588.0)
-        self.assertEqual(clips[0]["end"], 646.5)
+        clip = plan["clips"][0]
+        self.assertEqual(clip["audio"]["start"], 588.0)
+        self.assertEqual(clip["video"]["start"], 588.0)
+        self.assertEqual(clip["audio"]["end"], 646.5)
 
 
 class TheDirectorAsk(unittest.TestCase):
@@ -306,27 +368,35 @@ class TheDirectorAsk(unittest.TestCase):
         def ask(**kwargs):
             seen.append(kwargs)
             if len(seen) == 1:
-                return {"clips": [
-                    {"start": 0, "end": 10, "segments": ["nope"],
-                     "why": "bad"}]}
+                return {"clips": [segment(
+                    track(0, 10, ["nope"]), track(0, 10, ["w1"]),
+                    "bad")]}
             return {"clips": [
-                {"start": 10, "end": 30, "segments": ["u1"],
-                 "why": "promise"},
-                {"start": 100, "end": 140, "segments": ["u3"],
-                 "why": "sort"},
-                {"start": 300, "end": 360, "segments": ["u4"],
-                 "why": "join"},
-                {"start": 520, "end": 580, "segments": ["u5"],
-                 "why": "reveal"}]}
+                segment(track(10, 30, ["u1"]),
+                        track(0, 60, ["w1"]), "promise"),
+                segment(track(100, 140, ["u3"]),
+                        track(280, 380, ["w2"]), "sort"),
+                segment(track(300, 360, ["u4"]),
+                        track(500, 560, ["w3"]), "join over shelf",
+                        note_id="u6"),
+                segment(track(520, 580, ["u5"]),
+                        track(520, 580, ["w3"]), "reveal")],
+                "edit_notes": [
+                    {"segment": "u6",
+                     "instruction": "show this for what I was "
+                                    "just talking about",
+                     "applied": "shelf shot under joining talk",
+                     "action": "obey"}]}
 
-        clips = director.direct(
+        plan = director.direct(
             talking_analysis(), prompt="advent shelf build",
             preset="talking-build", target_seconds=180,
             chronological=False, config={"house": True}, ask=ask)
-        self.assertEqual(len(clips), 4)
+        self.assertEqual(len(plan["clips"]), 4)
+        self.assertEqual(plan["edit_notes"][0]["id"], "u6")
         self.assertEqual(seen[0]["config"], {"house": True})
         self.assertIn("refused", seen[1]["user"])
-        self.assertIn("advent calendar", seen[0]["user"])
+        self.assertIn("[possible edit note]", seen[0]["user"])
 
     def test_a_second_bad_plan_fails_in_words(self):
         def ask(**kwargs):
@@ -423,8 +493,11 @@ class TheProbeAndAudio(unittest.TestCase):
 class TheCaptions(unittest.TestCase):
     def test_srt_retimes_to_the_edit(self):
         analysis = talking_analysis()
-        clips = [{"start": 300, "end": 360},
-                 {"start": 10, "end": 30}]
+        clips = [
+            {"duration": 60, "audio": track(300, 360, ["u4"]),
+             "video": track(500, 560, ["w3"])},
+            {"duration": 20, "audio": track(10, 30, ["u1"]),
+             "video": track(0, 60, ["w1"])}]
         srt = pipeline.retimed_srt(clips, analysis["transcript"])
         self.assertIn("00:00:00,000 --> 00:01:00,000", srt)
         self.assertIn("join the builds", srt)
@@ -436,15 +509,23 @@ class TheRenderCommands(unittest.TestCase):
     def test_clip_and_join_commands(self):
         clip = pipeline.clip_command(
             "ffmpeg", Path("source.mp4"),
-            {"start": 10, "end": 40}, Path("piece.mp4"),
-            width=1920, height=1080, has_audio=True)
+            {"duration": 30, "audio": track(10, 40, ["u1"]),
+             "video": track(500, 560, ["w3"])},
+            Path("piece.mp4"), width=1920, height=1080,
+            has_audio=True)
         joined = " ".join(clip)
+        # Separate inputs: video seek, then audio seek.
+        self.assertIn("-ss 500.00", joined)
         self.assertIn("-ss 10.00", joined)
+        self.assertIn("tpad", joined)
+        self.assertIn("-map 0:v", joined)
+        self.assertIn("-map 1:a", joined)
         self.assertIn("libx264", joined)
         self.assertIn("afade", joined)
         silent = pipeline.clip_command(
             "ffmpeg", Path("source.mp4"),
-            {"start": 0, "end": 5}, Path("piece.mp4"),
+            {"duration": 5, "audio": None,
+             "video": track(0, 5, ["w1"])}, Path("piece.mp4"),
             width=640, height=360, has_audio=False)
         self.assertIn("anullsrc", " ".join(silent))
         join = pipeline.join_command(
@@ -490,7 +571,10 @@ class TheRealRender(StudioCase):
                     "transcript": {"utterances": [
                         utterance(1, 3, "hello shelf")]}}
         edit = {"id": "edit1", "captions": True, "clips": [
-            {"start": 0, "end": 3}, {"start": 5, "end": 8}]}
+            {"duration": 3, "audio": track(5, 8, []),
+             "video": track(0, 3, [])},
+            {"duration": 3, "audio": track(0, 3, []),
+             "video": track(5, 8, [])}]}
         result = pipeline.render(
             project, edit, analysis, say=lambda text: None)
         self.assertAlmostEqual(result["duration"], 6.0, delta=1.0)
@@ -639,14 +723,25 @@ class TheStudioFlow(StudioCase):
         def ask(**kwargs):
             self.seen_config = kwargs.get("config")
             return {"clips": [
-                {"start": 10, "end": 30, "segments": ["u1"],
-                 "why": "the promise"},
-                {"start": 100, "end": 140, "segments": ["u3"],
-                 "why": "sort the small builds"},
-                {"start": 300, "end": 360, "segments": ["u4"],
-                 "why": "join into one scene"},
-                {"start": 520, "end": 580, "segments": ["u5"],
-                 "why": "the shelf reveal"}]}
+                segment(track(10, 30, ["u1"]),
+                        track(0, 60, ["w1"]), "the promise"),
+                segment(track(100, 140, ["u3"]),
+                        track(280, 380, ["w2"]),
+                        "sort the small builds"),
+                segment(track(300, 360, ["u4"]),
+                        track(500, 560, ["w3"]),
+                        "join talk over the shelf piece",
+                        note_id="u6"),
+                segment(track(520, 580, ["u5"]),
+                        track(520, 580, ["w3"]),
+                        "the shelf reveal")],
+                "edit_notes": [
+                    {"segment": "u6",
+                     "instruction": "I want this to show up in "
+                                    "the final video for what I "
+                                    "was just talking about",
+                     "applied": "shelf shot under joining talk",
+                     "action": "obey"}]}
 
         return mock.patch.object(director, "_house_ask", ask)
 
@@ -666,10 +761,28 @@ class TheStudioFlow(StudioCase):
         edit = record["edits"][0]
         self.assertEqual(edit["state"], "plan")
         self.assertEqual(len(edit["clips"]), 4)
-        # Review ops: move, nudge, remove.
+        # Edit note heard and surfaced; B-roll segment linked.
+        self.assertEqual(edit["edit_notes"][0]["id"], "u6")
+        self.assertEqual(edit["clips"][2]["note_id"], "u6")
+        self.assertNotEqual(edit["clips"][2]["audio"]["start"],
+                            edit["clips"][2]["video"]["start"])
+        # Undo restores same-source video for the linked segment.
+        studio.undo_edit_note(project["id"], edit["id"], "u6")
+        record = store.load_project(project["id"])
+        undone = record["edits"][0]
+        self.assertEqual(undone["edit_notes"][0]["state"],
+                         "undone")
+        self.assertEqual(undone["clips"][2]["video"]["start"],
+                         undone["clips"][2]["audio"]["start"])
+        # Review ops per track: move, nudge audio only, match,
+        # drop audio, remove segment.
         studio.plan_move(project["id"], edit["id"], 3, "up")
         studio.plan_nudge(project["id"], edit["id"], 0,
-                          "start", -1)
+                          "start", -1, track="audio")
+        studio.plan_match(project["id"], edit["id"], 1,
+                          track="video")
+        studio.plan_remove_track(project["id"], edit["id"], 1,
+                                 track="audio")
         studio.plan_remove(project["id"], edit["id"], 1)
         record = store.load_project(project["id"])
         self.assertEqual(len(record["edits"][0]["clips"]), 3)
@@ -682,10 +795,12 @@ class TheStudioFlow(StudioCase):
 
         def ask(**kwargs):
             return {"clips": [
-                {"start": 590, "end": 645,
-                 "segments": ["w1", "p1"], "why": "breakaway goal"},
-                {"start": 2390, "end": 2445,
-                 "segments": ["w3", "p2"], "why": "rebound goal"}]}
+                segment(track(590, 645, ["w1", "p1"]),
+                        track(590, 645, ["w1", "p1"]),
+                        "breakaway goal"),
+                segment(track(2390, 2445, ["w3", "p2"]),
+                        track(2390, 2445, ["w3", "p2"]),
+                        "rebound goal")]}
 
         with mock.patch.object(director, "_house_ask", ask):
             outcome = studio.create_edit(project["id"], {
@@ -696,7 +811,7 @@ class TheStudioFlow(StudioCase):
                 "captions": False}, config=None)
         self.assertTrue(outcome["ok"])
         edit = store.load_project(project["id"])["edits"][0]
-        starts = [c["start"] for c in edit["clips"]]
+        starts = [c["video"]["start"] for c in edit["clips"]]
         self.assertEqual(starts, sorted(starts))
 
     def test_edit_before_analysis_waits_then_directs(self):

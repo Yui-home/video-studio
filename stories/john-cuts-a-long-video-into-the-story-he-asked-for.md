@@ -41,21 +41,35 @@ uploading, never moving or deleting my file.
 
 The house model directs from a segment catalogue - transcript
 utterances, window descriptions with scores, audio peaks, scene
-cuts - and answers with an ordered clip list, each clip naming the
-catalogue segments it comes from and one line of why it is in. Code
-validates the plan before anything renders: clips inside the source,
-sane lengths, total near the target, chronological when the preset
-demands it, nothing invented outside the catalogue; speech clips
-snap to word boundaries, highlight clips keep lead-in and reaction
-padding. An invalid plan gets one retry with the errors named; a
-second invalid plan fails the edit with the reason.
+cuts - and answers with an ordered segment list. Audio and video
+are separate picks per segment and may come from different times
+(John, 2026-12-23): he talks about a thing in one place and shows
+it later, so the talking audio plays over the later showing video;
+same-source audio/video is the special case where ranges match, as
+in a soccer play with its crowd. Code validates the plan before
+anything renders: both tracks inside the source and grounded in
+named catalogue segments, sane lengths, total near the target,
+chronological when the preset demands it; speech snaps to word
+boundaries and sets the segment duration, video extends, holds or
+trims to cover it, highlight segments pad both tracks together.
+An invalid plan gets one retry with the errors named; a second
+invalid plan fails the edit with the reason.
+
+Spoken edit notes are instructions, not script: when John says to
+the editor "I want this to show up in the final video for what I
+was just talking about", that utterance is excluded from the
+finished audio and the link it states is obeyed - the visual that
+follows the note attaches to the spoken segment before it. The
+plan review surfaces every note heard, with an Undo.
 
 Presets are editable prompt text, not modes: Talking build and Game
 highlights prefill the prompt box and the defaults, Free prompt is
 just the box, and I can edit every word before pressing. The plan is
-shown for review - thumbnail, times, length, the transcript line or
-window description it came from, the director's why, total against
-target - and each clip can be removed, moved, and nudged before the
+shown for review - per segment the audio pick (transcript line,
+times) and the video pick (thumbnail, window description, times),
+the director's why, total against target - and each segment and
+each track can be removed, moved, nudged or matched to the other
+track before the
 Render press; a "render straight away" tick skips the review.
 Rendering joins the clips with hard cuts, original audio kept, a
 retimed SRT always written, burn-in captions a toggle, and the
@@ -153,3 +167,19 @@ press.
     script cut with captions, and a soccer source with window
     descriptions and crowd peaks becomes a chronological highlights
     cut - each through plan review to a verified render command set.
+19. Audio and video are separate tracks per segment: a segment's
+    audio range and video range may come from different times, so
+    narration about a thing plays over the later shot showing it,
+    while same-source ranges keep talking-to-camera and soccer
+    crowd audio as they were. Validation fits mismatched ranges
+    by the stated rules (speech sets duration and never cuts
+    mid-word; video extends, holds or trims), the plan review
+    shows and edits each track independently, and rendering takes
+    video and audio from their separate source ranges.
+20. Spoken edit notes are detected, excluded from the finished
+    audio, and obeyed as links: a note like "I want this to show
+    up in the final video for what I was just talking about"
+    attaches the following visual to the spoken segment before
+    it, a plan that leaves an obeyed note in the audio is
+    refused, and the review surfaces each note heard with an
+    Undo that restores same-source video.

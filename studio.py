@@ -262,7 +262,8 @@ def create_edit(project_id: Any, fields: dict, config: Any) -> dict:
         "captions": bool(fields.get("captions", preset["captions"])),
         "render_straight": bool(fields.get("render_straight")),
         "state": "waiting-analysis",
-        "clips": [], "total_seconds": 0.0, "error": "",
+        "clips": [], "edit_notes": [],
+        "total_seconds": 0.0, "error": "",
         "render": None,
     }
     if edit["target_seconds"] < 10:
@@ -288,7 +289,7 @@ def direct_edit(project_id: Any, edit_id: Any, config: Any,
     edit["error"] = ""
     _save_edit(project["id"], edit)
     try:
-        clips = director.direct(
+        plan = director.direct(
             analysis, prompt=edit["prompt"], preset=edit["preset"],
             target_seconds=float(edit["target_seconds"]),
             chronological=bool(edit["chronological"]),
@@ -298,7 +299,9 @@ def direct_edit(project_id: Any, edit_id: Any, config: Any,
         edit["error"] = str(exc)
         _save_edit(project["id"], edit)
         raise Refused(str(exc)) from exc
+    clips = plan["clips"]
     edit["clips"] = clips
+    edit["edit_notes"] = plan.get("edit_notes") or []
     edit["total_seconds"] = director.plan_total(clips)
     edit["state"] = "plan"
     _save_edit(project["id"], edit)
@@ -375,25 +378,112 @@ def plan_move(project_id: Any, edit_id: Any, index: Any,
 
 
 def plan_nudge(project_id: Any, edit_id: Any, index: Any,
-               which: Any, seconds: Any) -> dict:
+               which: Any, seconds: Any,
+               track: Any = "video") -> dict:
+    """Nudge one track's start or end; the other track is
+    untouched, and the segment re-fits by the stated rules."""
     project, edit = _plan_edit(project_id, edit_id)
     analysis = store.load_analysis(project["id"]) or {}
     duration = float((analysis.get("probe") or {}).get("duration")
                      or 0)
+    track = str(track or "video")
+    if track not in ("audio", "video"):
+        raise Refused("nudge the audio track or the video track")
     try:
         clip = edit["clips"][int(index)]
         delta = float(seconds)
     except (TypeError, ValueError, IndexError) as exc:
-        raise Refused("that clip is not in the plan") from exc
+        raise Refused("that segment is not in the plan") from exc
     if str(which) not in ("start", "end"):
         raise Refused("nudge the start or the end")
-    clip[str(which)] = round(
+    picked = clip.get(track)
+    if picked is None:
+        raise Refused(f"this segment has no {track} track to nudge")
+    picked[str(which)] = round(
         max(0.0, min(duration or 1e9,
-                     float(clip[str(which)]) + delta)), 2)
-    if clip["end"] - clip["start"] < director.MIN_CLIP:
+                     float(picked[str(which)]) + delta)), 2)
+    if float(picked["end"]) - float(picked["start"]) < 0.5:
+        raise Refused("that would make the track vanish")
+    director.refit(clip, duration)
+    if clip["duration"] < director.MIN_CLIP:
         raise Refused(
-            f"that would make the clip shorter than "
+            f"that would make the segment shorter than "
             f"{director.MIN_CLIP}s")
+    return _after_plan_change(project, edit)
+
+
+def plan_remove_track(project_id: Any, edit_id: Any, index: Any,
+                      track: Any) -> dict:
+    """Drop one track: audio becomes silence under the picture.
+    The video track is the segment itself; remove the segment
+    instead."""
+    project, edit = _plan_edit(project_id, edit_id)
+    if str(track) != "audio":
+        raise Refused("only the audio track can be dropped; "
+                      "remove the whole segment for its video")
+    try:
+        clip = edit["clips"][int(index)]
+    except (TypeError, ValueError, IndexError) as exc:
+        raise Refused("that segment is not in the plan") from exc
+    clip["audio"] = None
+    analysis = store.load_analysis(project["id"]) or {}
+    director.refit(clip, float(
+        (analysis.get("probe") or {}).get("duration") or 0))
+    return _after_plan_change(project, edit)
+
+
+def plan_match(project_id: Any, edit_id: Any, index: Any,
+               track: Any) -> dict:
+    """Replace one track's range with the other's - the quick
+    way back to same-source audio/video for one segment."""
+    project, edit = _plan_edit(project_id, edit_id)
+    try:
+        clip = edit["clips"][int(index)]
+    except (TypeError, ValueError, IndexError) as exc:
+        raise Refused("that segment is not in the plan") from exc
+    other = "video" if str(track) == "audio" else "audio"
+    source = clip.get(other)
+    if source is None:
+        raise Refused(f"this segment has no {other} track to "
+                      "match to")
+    clip[str(track)] = {
+        "start": source["start"], "end": source["end"],
+        "segments": list(source.get("segments") or []),
+        "kinds": list(source.get("kinds") or []),
+        "line": source.get("line") or "",
+    }
+    analysis = store.load_analysis(project["id"]) or {}
+    director.refit(clip, float(
+        (analysis.get("probe") or {}).get("duration") or 0))
+    return _after_plan_change(project, edit)
+
+
+def undo_edit_note(project_id: Any, edit_id: Any,
+                   note_id: Any) -> dict:
+    """Undo a heard edit note: the segment it linked goes back
+    to same-source video (its audio's own range), and the note
+    is marked undone so the review shows it was reversed."""
+    project, edit = _plan_edit(project_id, edit_id)
+    note = next((n for n in edit.get("edit_notes") or []
+                 if n.get("id") == str(note_id)), None)
+    if note is None:
+        raise Refused("that edit note is not on this edit")
+    note["state"] = "undone"
+    analysis = store.load_analysis(project["id"]) or {}
+    duration = float((analysis.get("probe") or {}).get("duration")
+                     or 0)
+    for clip in edit["clips"]:
+        if clip.get("note_id") == note["id"] \
+                and clip.get("audio") is not None:
+            audio = clip["audio"]
+            clip["video"] = {
+                "start": audio["start"], "end": audio["end"],
+                "segments": list(audio.get("segments") or []),
+                "kinds": list(audio.get("kinds") or []),
+                "line": audio.get("line") or "",
+            }
+            clip["note_id"] = None
+            director.refit(clip, duration)
     return _after_plan_change(project, edit)
 
 

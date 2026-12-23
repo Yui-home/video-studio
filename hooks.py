@@ -111,7 +111,26 @@ def _plan_nudge(request: shared.Request):
                                 request.body.get("edit"),
                                 request.body.get("index"),
                                 request.body.get("which"),
-                                request.body.get("seconds"))
+                                request.body.get("seconds"),
+                                request.body.get("track"))
+
+
+def _plan_remove_track(request: shared.Request):
+    return _studio().plan_remove_track(
+        request.body.get("project"), request.body.get("edit"),
+        request.body.get("index"), request.body.get("track"))
+
+
+def _plan_match(request: shared.Request):
+    return _studio().plan_match(
+        request.body.get("project"), request.body.get("edit"),
+        request.body.get("index"), request.body.get("track"))
+
+
+def _undo_note(request: shared.Request):
+    return _studio().undo_edit_note(
+        request.body.get("project"), request.body.get("edit"),
+        request.body.get("note"))
 
 
 def _captions(request: shared.Request):
@@ -178,6 +197,12 @@ def register(hooks: shared.Hooks) -> None:
                 _answered(_plan_move))
     hooks.route("POST", "/api/video-studio/plan/nudge",
                 _answered(_plan_nudge))
+    hooks.route("POST", "/api/video-studio/plan/remove-track",
+                _answered(_plan_remove_track))
+    hooks.route("POST", "/api/video-studio/plan/match",
+                _answered(_plan_match))
+    hooks.route("POST", "/api/video-studio/note/undo",
+                _answered(_undo_note))
     hooks.route("POST", "/api/video-studio/captions",
                 _answered(_captions))
     hooks.route("POST", "/api/video-studio/render",

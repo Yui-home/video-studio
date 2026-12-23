@@ -455,23 +455,28 @@ def _srt_time(seconds: float) -> str:
 
 
 def retimed_srt(clips: list[dict], transcript: dict) -> str:
-    """Captions for the edit: each utterance inside a clip, shifted
-    to where that clip lands in the finished video."""
+    """Captions for the edit: each utterance inside a segment's
+    AUDIO pick, shifted to where that segment lands. B-roll
+    segments caption the narration, not the picture."""
     entries: list[tuple[float, float, str]] = []
     offset = 0.0
     utterances = transcript.get("utterances") or []
     for clip in clips:
-        start, end = float(clip["start"]), float(clip["end"])
-        for utterance in utterances:
-            u_start, u_end = float(utterance["start"]), \
-                float(utterance["end"])
-            if u_end <= start or u_start >= end:
-                continue
-            entries.append((
-                offset + max(0.0, u_start - start),
-                offset + min(end - start, u_end - start),
-                str(utterance.get("text") or "").strip()))
-        offset += end - start
+        seg_duration = float(clip.get("duration")
+                             or float(clip["end"]) - float(clip["start"]))
+        audio = clip.get("audio")
+        if audio is not None:
+            start, end = float(audio["start"]), float(audio["end"])
+            for utterance in utterances:
+                u_start, u_end = float(utterance["start"]), \
+                    float(utterance["end"])
+                if u_end <= start or u_start >= end:
+                    continue
+                entries.append((
+                    offset + max(0.0, u_start - start),
+                    offset + min(seg_duration, u_end - start),
+                    str(utterance.get("text") or "").strip()))
+        offset += seg_duration
     lines = []
     for n, (start, end, text) in enumerate(
             [e for e in entries if e[2]], 1):
@@ -486,27 +491,42 @@ def retimed_srt(clips: list[dict], transcript: dict) -> str:
 def clip_command(ffmpeg_path: str, source: Path, clip: dict,
                  target: Path, *, width: int, height: int,
                  has_audio: bool) -> list[str]:
-    """One clip trimmed and normalised: same size, fps and audio
-    shape as every other, tiny fades so hard cuts do not click."""
-    start, end = float(clip["start"]), float(clip["end"])
-    length = end - start
+    """One timeline segment rendered from its two tracks: video
+    from the video pick (extended, held with tpad, or trimmed to
+    the segment duration), audio from the audio pick, which may
+    come from a different time in the source. No audio pick, or
+    no audio in the source, is silence under the picture."""
+    video = clip.get("video") or clip
+    audio = clip.get("audio")
+    length = float(clip.get("duration")
+                   or float(video["end"]) - float(video["start"]))
     fade_out = max(0.0, length - 0.05)
     video_filter = (
         f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
         f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,"
+        f"tpad=stop_mode=clone:stop_duration={length:.2f},"
+        f"trim=duration={length:.2f},setpts=PTS-STARTPTS,"
         f"fade=t=in:st=0:d=0.03,fade=t=out:st={fade_out:.2f}:d=0.03")
-    argv = [ffmpeg_path, "-y", "-ss", f"{start:.2f}", "-to",
-            f"{end:.2f}", "-i", str(source)]
-    if not has_audio:
+    argv = [ffmpeg_path, "-y",
+            "-ss", f"{float(video['start']):.2f}",
+            "-i", str(source)]
+    if audio is not None and has_audio:
+        argv += ["-ss", f"{float(audio['start']):.2f}",
+                 "-i", str(source)]
+        audio_map = "1:a"
+    else:
         argv += ["-f", "lavfi", "-t", f"{length:.2f}",
                  "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
-    argv += ["-vf", video_filter,
-             "-af", "aresample=48000,"
+        audio_map = "1:a"
+    argv += ["-map", "0:v", "-map", audio_map,
+             "-vf", video_filter,
+             "-af", "aresample=48000,apad,"
+                    f"atrim=duration={length:.2f},"
                     f"afade=t=in:st=0:d=0.03,"
                     f"afade=t=out:st={fade_out:.2f}:d=0.03",
-             "-ac", "2",
+             "-ac", "2", "-t", f"{length:.2f}",
              "-c:v", "libx264", "-preset", "medium", "-crf", "18",
-             "-c:a", "aac", "-b:a", "160k", "-shortest", str(target)]
+             "-c:a", "aac", "-b:a", "160k", str(target)]
     return argv
 
 
@@ -556,9 +576,8 @@ def render(project: dict, edit: dict, analysis: dict, *,
                 has_audio=bool(info.get("has_audio"))), log=log)
         except PipelineError as exc:
             raise PipelineError(
-                f"clip {n} ({clip['start']:.1f}-{clip['end']:.1f}s) "
-                f"could not be cut: {exc} (ffmpeg's log is with "
-                "the render)") from exc
+                f"segment {n} could not be cut: {exc} "
+                "(ffmpeg's log is with the render)") from exc
         pieces.append(piece)
     srt_text = retimed_srt(clips, analysis.get("transcript") or {})
     srt = renders / f"{edit['id']}.srt"
@@ -573,7 +592,9 @@ def render(project: dict, edit: dict, analysis: dict, *,
     _run(join_command(ffmpeg_path, list_file, target, burn), log=log)
     say("verifying the finished video")
     check = probe(target)
-    expected = sum(float(c["end"]) - float(c["start"]) for c in clips)
+    expected = sum(float(c.get("duration")
+                         or float(c["end"]) - float(c["start"]))
+                   for c in clips)
     if abs(check["duration"] - expected) > max(2.0, expected * 0.1):
         raise PipelineError(
             f"the finished video is {check['duration']:.1f}s "
